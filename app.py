@@ -6,8 +6,19 @@ from plotly.subplots import make_subplots
 import streamlit as st
 
 import srm_model as M
+from hero import render_hero
 
 st.set_page_config(page_title='SRM Simulator', page_icon='🚀', layout='wide')
+st.markdown('''<style>
+@import url('https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Inter:wght@400;500;600&display=swap');
+.stApp, [data-testid="stAppViewContainer"], [data-testid="stHeader"]{background:#ffffff}
+html, body, [class*="css"], .stMarkdown, p, label{font-family:Inter, sans-serif}
+h1{font-family:'Instrument Serif', serif !important;font-weight:400 !important;font-size:4.2rem !important;letter-spacing:-.01em;line-height:1.02 !important;padding-bottom:0 !important}
+.lede{font-size:1.35rem;color:#5b6170;margin:.2rem 0 1.2rem;max-width:62ch}
+[data-testid="stMetric"]{background:#fff;border:1px solid #ececea;border-radius:16px;padding:14px 18px}
+[data-testid="stMetricValue"]{font-weight:600}
+.block-container{padding-top:2.2rem;max-width:1400px}
+</style>''', unsafe_allow_html=True)
 
 BLUE, ORANGE, GREY, PROP = '#2a78d6', '#eb6834', '#8a8f99', '#d9d9d2'
 
@@ -65,8 +76,8 @@ u = dict(grainType=gtype, grainDims=tuple(dims), Isp=Isp, r=r, rho=rho, Pc=Pc, D
          Pa=Pa, k=k, M=Mm, convHalfAngle=conv, divHalfAngle=div, Vfree=Vfree, gridN=gridN)
 
 # ---------------- run ----------------
-st.title('Solid rocket motor + nozzle simulator')
-st.caption('AME 310 · port of SRM_MASTER.m · SSSF nozzle sizing, grid burnback, transient chamber mass balance')
+st.title('Solid Motor Lab')
+st.markdown('<p class="lede">Pick a grain, set the motor, and watch it burn. The nozzle is sized from your chamber pressure and Isp, then the burn is run from ignition to tail-off.</p>', unsafe_allow_html=True)
 
 try:
     res = run_model(tuple(u.items()))
@@ -76,6 +87,9 @@ except ValueError as e:
 
 nz, sim, bb, geom = res['nz'], res['sim'], res['bb'], res['geom']
 cls = f"{M.motor_class(sim['Itot'])}{round(sim['Favg'])}"
+
+render_hero(res)
+st.caption('Live test stand: grain cross-section, side view (port shown as an equal-area circle), and readouts. Loops continuously.')
 
 m = st.columns(4)
 m[0].metric('Peak mass flow', f"{sim['mdotPeak']:.4f} kg/s")
@@ -91,7 +105,7 @@ m[3].metric('Motor class', cls)
 for w in res['warnings']:
     st.warning(w)
 
-tabs = st.tabs(['Performance', 'Grain burn', 'Nozzle', 'Full results', 'Validation', 'Model'])
+tabs = st.tabs(['Performance', 'Pressure burnback map', 'Nozzle', 'Full results', 'Validation', 'Model'])
 
 # ---------------- performance ----------------
 with tabs[0]:
@@ -125,76 +139,53 @@ with tabs[0]:
         base_layout(fig, 'Web burned [mm]', 'Burning area [cm²]').update_yaxes(rangemode='tozero')
         st.plotly_chart(fig, width='stretch')
 
-# ---------------- grain burn ----------------
+# ---------------- pressure burnback map ----------------
 with tabs[1]:
     R = D / 2
-    c1, c2 = st.columns(2)
+    th = np.linspace(0, 2 * np.pi, 181)
+    dmm = bb['d'] * 1e3
+    tburn = np.where(dmm >= 0, dmm / r, np.nan)                       # time the surface reaches each point [s]
+    zP = np.interp(np.nan_to_num(tburn, nan=0.0), sim['t'], sim['Pc']) / 1e6
+    zP = np.where(np.isnan(tburn), np.nan, zP)
+    fr = np.array([0.0, 0.2, 0.4, 0.6, 0.8, 0.95]) * sim['tb']       # snapshot times
+    wl = r * fr                                                     # web at those times [mm]
+    c1, c2 = st.columns([3, 2])
     with c1:
-        st.markdown('**Grain burning back** (press ▶ under the plot)')
-        step = max(1, len(bb['xs']) // 140)                 # downsample for a light animation
-        dd = bb['d'][::step, ::step] * 1e3
-        xs = bb['xs'][::step] * 1e3
-        band = 1.4 * bb['dx'] * 1e3 * step
-        tEnd = sim['t'][-1]
-        times = np.linspace(0, tEnd, 60)
-
-        def state(tt):
-            wmm = min(r * tt, bb['wmax'] * 1e3)
-            z = np.where(dd <= wmm, 2.0, 0.0)               # 0 propellant, 1 front, 2 gas
-            if wmm < bb['wmax'] * 1e3:
-                z[(dd > wmm) & (dd <= wmm + band)] = 1.0
-            z[np.isnan(dd)] = np.nan
-            return z, wmm
-
-        cs = [[0, PROP], [0.33, PROP], [0.33, ORANGE], [0.66, ORANGE], [0.66, 'white'], [1, 'white']]
-        th = np.linspace(0, 2 * np.pi, 181)
-        fig = make_subplots(rows=2, cols=1, row_heights=[0.72, 0.28], vertical_spacing=0.1)
-        z0, _ = state(0)
-        fig.add_trace(go.Heatmap(x=xs, y=xs, z=z0, zmin=0, zmax=2, colorscale=cs, showscale=False,
-                                 hoverinfo='skip'), 1, 1)
-        fig.add_trace(go.Scatter(x=R * np.cos(th), y=R * np.sin(th), line=dict(color='#14171c', width=2),
-                                 hoverinfo='skip'), 1, 1)
-        fig.add_trace(go.Scatter(x=sim['t'], y=sim['F'], line=dict(color=BLUE, width=2), hoverinfo='skip'), 2, 1)
-        fig.add_trace(go.Scatter(x=[0], y=[0], mode='markers', hoverinfo='skip',
-                                 marker=dict(size=12, color=ORANGE, line=dict(color='white', width=2))), 2, 1)
-        frames = []
-        for i, tt in enumerate(times):
-            z, wmm = state(tt)
-            F = float(np.interp(tt, sim['t'], sim['F']))
-            P = float(np.interp(tt, sim['t'], sim['Pc'])) / 1e6
-            frames.append(go.Frame(name=str(i), data=[go.Heatmap(x=xs, y=xs, z=z, zmin=0, zmax=2, colorscale=cs, showscale=False, hoverinfo='skip', xaxis='x', yaxis='y'),
-                                         go.Scatter(x=[tt], y=[F], mode='markers', hoverinfo='skip', xaxis='x2', yaxis='y2',
-                                                    marker=dict(size=12, color=ORANGE, line=dict(color='white', width=2)))], traces=[0, 3],
-                                   layout=dict(title_text=f't = {tt:.2f} s · web {wmm:.1f} of {bb["wmax"] * 1e3:.1f} mm · F = {F:.0f} N · Pc = {P:.2f} MPa')))
-        fig.frames = frames
-        fig.update_layout(
-            height=640, margin=dict(l=10, r=10, t=40, b=10), showlegend=False, template='plotly_white',
-            title=dict(text=f't = 0.00 s · web 0.0 of {bb["wmax"] * 1e3:.1f} mm', font=dict(size=14)),
-            updatemenus=[dict(type='buttons', x=0, y=-0.06, xanchor='left', showactive=False, buttons=[
-                dict(label='▶ Play', method='animate', args=[None, dict(frame=dict(duration=80, redraw=True), fromcurrent=True, transition=dict(duration=0))]),
-                dict(label='❚❚ Pause', method='animate', args=[[None], dict(mode='immediate', frame=dict(duration=0, redraw=False))])])],
-            sliders=[dict(x=0.2, y=-0.04, len=0.8, currentvalue=dict(visible=False), steps=[
-                dict(method='animate', label=f'{tt:.1f}', args=[[str(i)], dict(mode='immediate', frame=dict(duration=0, redraw=True))])
-                for i, tt in enumerate(times)])])
-        fig.update_xaxes(range=[-R * 1.06, R * 1.06], showgrid=False, row=1, col=1)
-        fig.update_yaxes(range=[-R * 1.06, R * 1.06], scaleanchor='x', showgrid=False, row=1, col=1)
-        fig.update_xaxes(title='Time [s]', row=2, col=1)
-        fig.update_yaxes(title='Thrust [N]', row=2, col=1)
-        st.plotly_chart(fig, width='stretch', config={'displayModeBar': False})
-    with c2:
-        st.markdown('**Burnback map** (colour = web burned when the surface reaches that point)')
-        z = np.where(bb['d'] < 0, np.nan, bb['d']) * 1e3
-        lv = bb['wmax'] * 1e3 / 6
-        fig = go.Figure([go.Contour(x=bb['xs'] * 1e3, y=bb['xs'] * 1e3, z=z, connectgaps=False,
-                                    colorscale=[[0, '#fbd7c4'], [0.5, ORANGE], [1, '#5a1f08']],
-                                    contours=dict(start=0, end=bb['wmax'] * 1e3, size=lv, coloring='fill'),
-                                    line=dict(color='white', width=1), colorbar=dict(title='Web [mm]', thickness=12),
-                                    hovertemplate='burns at w = %{z:.1f} mm<extra></extra>'),
-                         go.Scatter(x=R * np.cos(th), y=R * np.sin(th), line=dict(color='#14171c', width=2), hoverinfo='skip')])
-        fig.update_layout(height=560, margin=dict(l=10, r=10, t=10, b=10), showlegend=False, template='plotly_white')
-        fig.update_xaxes(title='x [mm]', range=[-R * 1.06, R * 1.06], showgrid=False)
-        fig.update_yaxes(title='y [mm]', range=[-R * 1.06, R * 1.06], scaleanchor='x', showgrid=False)
+        st.markdown('**Chamber pressure when each point of propellant burns**, with the burning surface at six moments')
+        fig = go.Figure([
+            go.Heatmap(x=bb['xs'] * 1e3, y=bb['xs'] * 1e3, z=zP, zmin=0, zmax=1.05 * sim['Pmax'] / 1e6, zsmooth='best',
+                       colorscale=[[0, '#f2f6fd'], [0.35, '#a9c4ee'], [0.7, '#2a78d6'], [1, '#0d2f6b']],
+                       colorbar=dict(title='Pc [MPa]', thickness=12, outlinewidth=0),
+                       hovertemplate='x %{x:.1f}, y %{y:.1f} mm<br>Pc = %{z:.2f} MPa<extra></extra>'),
+            go.Contour(x=bb['xs'] * 1e3, y=bb['xs'] * 1e3, z=np.where(dmm >= 0, dmm, np.nan), showscale=False,
+                       contours=dict(coloring='none', start=wl[1], end=wl[-1] + 1e-6, size=wl[1],
+                                     showlabels=True, labelfont=dict(size=11, color='#14171c')),
+                       line=dict(color=ORANGE, width=2), hoverinfo='skip'),
+            go.Scatter(x=R * np.cos(th), y=R * np.sin(th), line=dict(color='#14171c', width=2), hoverinfo='skip')])
+        fig.update_layout(height=600, margin=dict(l=10, r=10, t=10, b=10), showlegend=False, template='plotly_white',
+                          plot_bgcolor='white', paper_bgcolor='white')
+        fig.update_xaxes(title='x [mm]', range=[-R * 1.06, R * 1.06], showgrid=False, zeroline=False)
+        fig.update_yaxes(title='y [mm]', range=[-R * 1.06, R * 1.06], scaleanchor='x', showgrid=False, zeroline=False)
         st.plotly_chart(fig, width='stretch')
+        st.caption('Orange lines are the burning surface, labelled with web burned [mm]. White = starting port.')
+    with c2:
+        st.markdown('**Snapshots**')
+        snap = pd.DataFrame({
+            'Time [s]': fr,
+            'Web [mm]': wl,
+            'Pc [MPa]': np.interp(fr, sim['t'], sim['Pc']) / 1e6,
+            'Thrust [N]': np.interp(fr, sim['t'], sim['F']),
+            'Burn area [cm²]': np.interp(wl * 1e-3, bb['w'], bb['P']) * L * 1e-3 * 1e4})
+        st.dataframe(snap.style.format({'Time [s]': '{:.2f}', 'Web [mm]': '{:.1f}', 'Pc [MPa]': '{:.2f}',
+                                        'Thrust [N]': '{:.0f}', 'Burn area [cm²]': '{:.0f}'}),
+                     hide_index=True, width='stretch')
+        fig = go.Figure(go.Scatter(x=sim['w'] * 1e3, y=sim['Pc'] / 1e6, line=dict(color=BLUE, width=2)))
+        fig.add_trace(go.Scatter(x=wl, y=np.interp(fr, sim['t'], sim['Pc']) / 1e6, mode='markers',
+                                 marker=dict(size=10, color=ORANGE, line=dict(color='white', width=2))))
+        base_layout(fig, 'Web burned [mm]', 'Pc [MPa]', 300).update_yaxes(rangemode='tozero')
+        fig.update_layout(hovermode='closest')
+        st.plotly_chart(fig, width='stretch')
+        st.caption(f"Typical behaviour for this shape: {M.KIND[gtype - 1]} (at default sizes).")
 
 # ---------------- nozzle ----------------
 with tabs[2]:
