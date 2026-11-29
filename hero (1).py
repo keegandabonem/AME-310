@@ -1,10 +1,10 @@
 """Live 'test stand' animation for the front page (HTML canvas, loops continuously)."""
 import json
 import numpy as np
-import streamlit.components.v1 as components
+import streamlit as st
 
 
-def hero_data(res):
+def hero_data(res, unit='mm', f=1.0, dec=2):
     sim, bb, nz, u = res['sim'], res['bb'], res['nz'], res['u']
     tEnd = float(sim['t'][-1])
     tt = np.linspace(0, tEnd, 700)
@@ -25,12 +25,17 @@ def hero_data(res):
                   d=np.round(d, 2).ravel().tolist()),
         wmax=float(bb['wmax'] * 1e3), wPort=np.round(ws * 1e3, 3).tolist(), rPort=np.round(rp, 3).tolist(),
         R=u['D'] / 2, L=u['L'], rt=nz['Dt'] / 2 * 1e3, re=nz['De'] / 2 * 1e3,
-        Lc=nz['Lconv'] * 1e3, Ld=nz['Ldiv'] * 1e3, Dt=nz['Dt'] * 1e3, eps=nz['eps'])
+        Lc=nz['Lconv'] * 1e3, Ld=nz['Ldiv'] * 1e3, Dt=nz['Dt'] * 1e3, eps=nz['eps'],
+        unit=unit, f=f, dec=dec)
 
 
-def render_hero(res, height=500):
-    html = TEMPLATE.replace('__DATA__', json.dumps(hero_data(res)))
-    components.html(html, height=height)
+def render_hero(res, unit='mm', f=1.0, dec=2, height=500):
+    html = TEMPLATE.replace('__DATA__', json.dumps(hero_data(res, unit, f, dec)))
+    if hasattr(st, 'iframe'):                       # newer Streamlit
+        st.iframe(html, height=height)
+    else:                                           # older Streamlit
+        import streamlit.components.v1 as components
+        components.html(html, height=height)
 
 
 TEMPLATE = r"""<!DOCTYPE html><html><head>
@@ -185,8 +190,8 @@ function frame(now){
   $('tm').textContent=fmt(t);$('pc').innerHTML=Pc.toFixed(2)+'<small>MPa</small>';
   $('ft').innerHTML=Math.round(F)+'<small>N</small>';$('md').innerHTML=md.toFixed(3)+'<small>kg/s</small>';
   $('arc').setAttribute('stroke-dasharray',(213.6*Math.min(1,Pc/(1.1*D.Pmax))).toFixed(1)+' 999');
-  $('lg').textContent=w>=D.wmax-1e-6?`${D.name} · burned out`:`web ${w.toFixed(1)} of ${D.wmax.toFixed(1)} mm`;
-  $('lm').textContent=`throat ${D.Dt.toFixed(2)} mm · Ae/At ${D.eps.toFixed(2)} · ${Math.round(D.Itot)} N·s`;
+  $('lg').textContent=w>=D.wmax-1e-6?`${D.name} · burned out`:`web ${(w/D.f).toFixed(D.dec)} of ${(D.wmax/D.f).toFixed(D.dec)} ${D.unit}`;
+  $('lm').textContent=`throat ${(D.Dt/D.f).toFixed(D.dec)} ${D.unit} · Ae/At ${D.eps.toFixed(2)} · ${Math.round(D.Itot)} N·s`;
   requestAnimationFrame(frame);
 }
 $('pp').addEventListener('click',()=>{paused=!paused;$('pp').textContent=paused?'Play':'Pause'});

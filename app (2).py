@@ -41,37 +41,78 @@ def base_layout(fig, xt, yt, h=330):
     return fig
 
 
+# ---------------- units ----------------
+UNITS = {'in': 25.4, 'ft': 304.8, 'mm': 1.0, 'cm': 10.0, 'm': 1000.0}   # mm per unit
+DEC = {'in': 3, 'ft': 4, 'mm': 2, 'cm': 3, 'm': 4}
+COUNT_DIMS = {(3, 0), (4, 1)}                                          # star points, wagon-wheel slots
+ss = st.session_state
+ss.setdefault('unit', 'in')
+ss.setdefault('_unit_prev', ss['unit'])
+
+
+def convert_units():
+    a = UNITS[ss['_unit_prev']] / UNITS[ss['unit']]
+    for key in list(ss.keys()):
+        if key in ('D', 'L', 'r') or (key.startswith('g') and '_' in key and key[1:].split('_')[0].isdigit()
+                                       and (int(key[1:].split('_')[0]), int(key.split('_')[1])) not in COUNT_DIMS):
+            ss[key] = ss[key] * a
+        elif key == 'Vfree':
+            ss[key] = ss[key] * a ** 3
+    ss['_unit_prev'] = ss['unit']
+
+
+def num(container, label, key, default, **kw):
+    ss.setdefault(key, float(default))
+    return container.number_input(label, key=key, **kw)
+
+
 # ---------------- sidebar inputs ----------------
 with st.sidebar:
     st.header('Motor inputs')
+    st.selectbox('Length unit', list(UNITS), key='unit', on_change=convert_units,
+                 format_func=lambda x: {'in': 'inches (in)', 'ft': 'feet (ft)', 'mm': 'millimetres (mm)',
+                                        'cm': 'centimetres (cm)', 'm': 'metres (m)'}[x])
+    U = ss['unit']
+    f = UNITS[U]                       # mm per display unit
+    fmt = f'%.{DEC[U]}f'
+    tiny = 10 ** -(DEC[U] + 1)
+    ln = lambda mm: mm / f             # mm -> display unit
+
     gtype = st.selectbox('Grain (port) geometry', range(1, 7), format_func=lambda i: M.NAMES[i - 1])
     d = M.default_inputs(gtype)
     st.caption(f'Usually {M.KIND[gtype - 1]} with the default sizes.')
 
     c1, c2 = st.columns(2)
     Isp = c1.number_input('Isp [s]', value=d['Isp'], min_value=1.0)
-    r = c2.number_input('Burn rate [mm/s]', value=d['r'], min_value=0.01)
+    r_u = num(c2, f'Burn rate [{U}/s]', 'r', ln(d['r']), min_value=tiny, format=fmt)
     rho = c1.number_input('Density [kg/m³]', value=d['rho'], min_value=1.0)
     Pc = c2.number_input('Chamber P [MPa]', value=d['Pc'], min_value=0.2)
-    D = c1.number_input('Grain OD [mm]', value=d['D'], min_value=1.0)
-    L = c2.number_input('Grain length [mm]', value=d['L'], min_value=1.0)
+    D_u = num(c1, f'Grain OD [{U}]', 'D', ln(d['D']), min_value=tiny, format=fmt)
+    L_u = num(c2, f'Grain length [{U}]', 'L', ln(d['L']), min_value=tiny, format=fmt)
 
     st.subheader(f'{M.NAMES[gtype - 1]} dimensions')
     dims = []
     cols = st.columns(2)
     for i, (lab, v) in enumerate(zip(M.LABELS[gtype - 1], M.DEFAULT_DIMS[gtype - 1])):
-        dims.append(cols[i % 2].number_input(lab, value=float(v), min_value=0.01, key=f'g{gtype}_{i}'))
+        if (gtype, i) in COUNT_DIMS:
+            dims.append(num(cols[i % 2], lab, f'g{gtype}_{i}', v, min_value=1.0, step=1.0, format='%.0f'))
+        else:
+            dims.append(num(cols[i % 2], lab.replace('[mm]', f'[{U}]'), f'g{gtype}_{i}', ln(v),
+                            min_value=tiny, format=fmt) * f)
 
     with st.expander('Fixed values (exhaust, nozzle, solver)'):
         c1, c2 = st.columns(2)
         k = c1.number_input('k = cp/cv', value=d['k'], min_value=1.001, format='%.3f')
         Mm = c2.number_input('Molar mass [g/mol]', value=d['M'], min_value=1.0)
         Pa = c1.number_input('Ambient P [kPa]', value=d['Pa'], min_value=0.1)
-        Vfree = c2.number_input('Free volume [cm³]', value=d['Vfree'], min_value=0.0)
+        Vf_u = num(c2, f'Free volume [{U}³]', 'Vfree', d['Vfree'] * 1000 / f ** 3, min_value=0.0, format='%.4g')
         conv = c1.number_input('Inlet half-angle [°]', value=d['convHalfAngle'], min_value=1.0, max_value=89.0)
         div = c2.number_input('Exit half-angle [°]', value=d['divHalfAngle'], min_value=1.0, max_value=89.0)
         gridN = st.slider('Burnback grid N', 151, 501, d['gridN'], step=10)
 
+# model runs in mm; everything shown is converted back with ln()
+r, D, L = r_u * f, D_u * f, L_u * f
+Vfree = Vf_u * f ** 3 / 1000
 u = dict(grainType=gtype, grainDims=tuple(dims), Isp=Isp, r=r, rho=rho, Pc=Pc, D=D, L=L,
          Pa=Pa, k=k, M=Mm, convHalfAngle=conv, divHalfAngle=div, Vfree=Vfree, gridN=gridN)
 
@@ -88,14 +129,14 @@ except ValueError as e:
 nz, sim, bb, geom = res['nz'], res['sim'], res['bb'], res['geom']
 cls = f"{M.motor_class(sim['Itot'])}{round(sim['Favg'])}"
 
-render_hero(res)
+render_hero(res, U, f, DEC[U])
 st.caption('Live test stand: grain cross-section, side view (port shown as an equal-area circle), and readouts. Loops continuously.')
 
 m = st.columns(4)
 m[0].metric('Peak mass flow', f"{sim['mdotPeak']:.4f} kg/s")
 m[1].metric('Average mass flow', f"{sim['mdotAvg']:.4f} kg/s")
-m[2].metric('Throat diameter', f"{nz['Dt'] * 1e3:.2f} mm")
-m[3].metric('Exit diameter', f"{nz['De'] * 1e3:.2f} mm")
+m[2].metric('Throat diameter', f"{ln(nz['Dt'] * 1e3):.{DEC[U]}f} {U}")
+m[3].metric('Exit diameter', f"{ln(nz['De'] * 1e3):.{DEC[U]}f} {U}")
 m = st.columns(4)
 m[0].metric('Expansion ratio Ae/At', f"{nz['eps']:.2f}")
 m[1].metric('Peak chamber P', f"{sim['Pmax'] / 1e6:.2f} MPa", f"{(sim['Pmax'] / 1e6 - Pc):+.3f} vs target", delta_color='off')
@@ -134,64 +175,68 @@ with tabs[0]:
     with c3:
         st.markdown('**Burning area vs web burned**')
         sel = bb['w'] <= bb['wmax'] - 1.5 * bb['dx']
-        fig = go.Figure(go.Scatter(x=bb['w'][sel] * 1e3, y=bb['P'][sel] * L * 1e-3 * 1e4,
+        fig = go.Figure(go.Scatter(x=ln(bb['w'][sel] * 1e3), y=bb['P'][sel] * 1e3 * L / f ** 2,
                                    line=dict(color=BLUE, width=2), name='Ab'))
-        base_layout(fig, 'Web burned [mm]', 'Burning area [cm²]').update_yaxes(rangemode='tozero')
+        base_layout(fig, f'Web burned [{U}]', f'Burning area [{U}²]').update_yaxes(rangemode='tozero')
         st.plotly_chart(fig, width='stretch')
 
 # ---------------- pressure burnback map ----------------
 with tabs[1]:
-    R = D / 2
+    R = ln(D / 2)
     th = np.linspace(0, 2 * np.pi, 181)
+    xs_u = ln(bb['xs'] * 1e3)
     dmm = bb['d'] * 1e3
     tburn = np.where(dmm >= 0, dmm / r, np.nan)                       # time the surface reaches each point [s]
     zP = np.interp(np.nan_to_num(tburn, nan=0.0), sim['t'], sim['Pc']) / 1e6
     zP = np.where(np.isnan(tburn), np.nan, zP)
     fr = np.array([0.0, 0.2, 0.4, 0.6, 0.8, 0.95]) * sim['tb']       # snapshot times
     wl = r * fr                                                     # web at those times [mm]
+    wl_u = ln(wl)
     c1, c2 = st.columns([3, 2])
     with c1:
         st.markdown('**Chamber pressure when each point of propellant burns**, with the burning surface at six moments')
         fig = go.Figure([
-            go.Heatmap(x=bb['xs'] * 1e3, y=bb['xs'] * 1e3, z=zP, zmin=0, zmax=1.05 * sim['Pmax'] / 1e6, zsmooth='best',
+            go.Heatmap(x=xs_u, y=xs_u, z=zP, zmin=0, zmax=1.05 * sim['Pmax'] / 1e6, zsmooth='best',
                        colorscale=[[0, '#f2f6fd'], [0.35, '#a9c4ee'], [0.7, '#2a78d6'], [1, '#0d2f6b']],
                        colorbar=dict(title='Pc [MPa]', thickness=12, outlinewidth=0),
-                       hovertemplate='x %{x:.1f}, y %{y:.1f} mm<br>Pc = %{z:.2f} MPa<extra></extra>'),
-            go.Contour(x=bb['xs'] * 1e3, y=bb['xs'] * 1e3, z=np.where(dmm >= 0, dmm, np.nan), showscale=False,
-                       contours=dict(coloring='none', start=wl[1], end=wl[-1] + 1e-6, size=wl[1],
+                       hovertemplate=f'x %{{x:.{DEC[U]}f}}, y %{{y:.{DEC[U]}f}} {U}<br>Pc = %{{z:.2f}} MPa<extra></extra>'),
+            go.Contour(x=xs_u, y=xs_u, z=np.where(dmm >= 0, ln(dmm), np.nan), showscale=False,
+                       contours=dict(coloring='none', start=wl_u[1], end=wl_u[-1] + 1e-9, size=wl_u[1],
                                      showlabels=True, labelfont=dict(size=11, color='#14171c')),
                        line=dict(color=ORANGE, width=2), hoverinfo='skip'),
             go.Scatter(x=R * np.cos(th), y=R * np.sin(th), line=dict(color='#14171c', width=2), hoverinfo='skip')])
         fig.update_layout(height=600, margin=dict(l=10, r=10, t=10, b=10), showlegend=False, template='plotly_white',
                           plot_bgcolor='white', paper_bgcolor='white')
-        fig.update_xaxes(title='x [mm]', range=[-R * 1.06, R * 1.06], showgrid=False, zeroline=False)
-        fig.update_yaxes(title='y [mm]', range=[-R * 1.06, R * 1.06], scaleanchor='x', showgrid=False, zeroline=False)
+        fig.update_xaxes(title=f'x [{U}]', range=[-R * 1.06, R * 1.06], showgrid=False, zeroline=False)
+        fig.update_yaxes(title=f'y [{U}]', range=[-R * 1.06, R * 1.06], scaleanchor='x', showgrid=False, zeroline=False)
         st.plotly_chart(fig, width='stretch')
-        st.caption('Orange lines are the burning surface, labelled with web burned [mm]. White = starting port.')
+        st.caption(f'Orange lines are the burning surface, labelled with web burned [{U}]. White = starting port.')
     with c2:
         st.markdown('**Snapshots**')
         snap = pd.DataFrame({
             'Time [s]': fr,
-            'Web [mm]': wl,
+            f'Web [{U}]': wl_u,
             'Pc [MPa]': np.interp(fr, sim['t'], sim['Pc']) / 1e6,
             'Thrust [N]': np.interp(fr, sim['t'], sim['F']),
-            'Burn area [cm²]': np.interp(wl * 1e-3, bb['w'], bb['P']) * L * 1e-3 * 1e4})
-        st.dataframe(snap.style.format({'Time [s]': '{:.2f}', 'Web [mm]': '{:.1f}', 'Pc [MPa]': '{:.2f}',
-                                        'Thrust [N]': '{:.0f}', 'Burn area [cm²]': '{:.0f}'}),
+            f'Burn area [{U}²]': np.interp(wl * 1e-3, bb['w'], bb['P']) * 1e3 * L / f ** 2})
+        st.dataframe(snap.style.format({'Time [s]': '{:.2f}', f'Web [{U}]': f'{{:.{DEC[U]}f}}', 'Pc [MPa]': '{:.2f}',
+                                        'Thrust [N]': '{:.0f}', f'Burn area [{U}²]': '{:.4g}'}),
                      hide_index=True, width='stretch')
-        fig = go.Figure(go.Scatter(x=sim['w'] * 1e3, y=sim['Pc'] / 1e6, line=dict(color=BLUE, width=2)))
-        fig.add_trace(go.Scatter(x=wl, y=np.interp(fr, sim['t'], sim['Pc']) / 1e6, mode='markers',
+        fig = go.Figure(go.Scatter(x=ln(sim['w'] * 1e3), y=sim['Pc'] / 1e6, line=dict(color=BLUE, width=2)))
+        fig.add_trace(go.Scatter(x=wl_u, y=np.interp(fr, sim['t'], sim['Pc']) / 1e6, mode='markers',
                                  marker=dict(size=10, color=ORANGE, line=dict(color='white', width=2))))
-        base_layout(fig, 'Web burned [mm]', 'Pc [MPa]', 300).update_yaxes(rangemode='tozero')
+        base_layout(fig, f'Web burned [{U}]', 'Pc [MPa]', 300).update_yaxes(rangemode='tozero')
         fig.update_layout(hovermode='closest')
         st.plotly_chart(fig, width='stretch')
         st.caption(f"Typical behaviour for this shape: {M.KIND[gtype - 1]} (at default sizes).")
 
 # ---------------- nozzle ----------------
 with tabs[2]:
-    rt, re, rc = nz['Dt'] / 2 * 1e3, nz['De'] / 2 * 1e3, D / 2
-    Lc, Ld = nz['Lconv'] * 1e3, nz['Ldiv'] * 1e3
-    stub, wall = 0.35 * Lc + 5, 3
+    rt, re, rc = ln(nz['Dt'] / 2 * 1e3), ln(nz['De'] / 2 * 1e3), ln(D / 2)
+    Lc, Ld = ln(nz['Lconv'] * 1e3), ln(nz['Ldiv'] * 1e3)
+    o = ln(1.0)                                   # 1 mm in display units, for drawing offsets
+    stub, wall = 0.35 * Lc + 5 * o, 3 * o
+    dg = DEC[U]
     xw = [-Lc - stub, -Lc, 0, Ld]
     yw = [rc, rc, rt, re]
     st.subheader(f"Conical nozzle · Ae/At = {nz['eps']:.2f} · exit Mach {nz['Me']:.2f}")
@@ -202,13 +247,13 @@ with tabs[2]:
     fig.add_trace(go.Scatter(x=[xw[0], Ld], y=[0, 0], line=dict(color=GREY, dash='dashdot', width=1), hoverinfo='skip'))
     fig.add_trace(go.Scatter(x=[0, 0], y=[-rt, rt], line=dict(color=BLUE, width=2), hoverinfo='skip'))
     fig.add_trace(go.Scatter(x=[Ld, Ld], y=[-re, re], line=dict(color=ORANGE, width=2), hoverinfo='skip'))
-    for x, y, txt, anc in [(0, -rc - wall - 6, f"Throat Dt = {nz['Dt'] * 1e3:.2f} mm", 'top'),
-                           (Ld, re + wall + 4, f"Exit De = {nz['De'] * 1e3:.2f} mm", 'bottom'),
-                           (-Lc / 2, rc + wall + 4, f'L_conv = {Lc:.1f} mm ({conv:g}°)', 'bottom'),
-                           (Ld / 2, -rc - wall - 17, f'L_div = {Ld:.1f} mm ({div:g}°)', 'top')]:
+    for x, y, txt, anc in [(0, -rc - wall - 6 * o, f"Throat Dt = {2 * rt:.{dg}f} {U}", 'top'),
+                           (Ld, re + wall + 4 * o, f"Exit De = {2 * re:.{dg}f} {U}", 'bottom'),
+                           (-Lc / 2, rc + wall + 4 * o, f'L_conv = {Lc:.{dg}f} {U} ({conv:g}°)', 'bottom'),
+                           (Ld / 2, -rc - wall - 17 * o, f'L_div = {Ld:.{dg}f} {U} ({div:g}°)', 'top')]:
         fig.add_annotation(x=x, y=y, text=txt, showarrow=False, yanchor=anc)
-    base_layout(fig, 'Axial position [mm]', 'Radius [mm]', 420).update_layout(hovermode=False)
-    fig.update_yaxes(scaleanchor='x', range=[-rc - wall - 30, rc + wall + 20])
+    base_layout(fig, f'Axial position [{U}]', f'Radius [{U}]', 420).update_layout(hovermode=False)
+    fig.update_yaxes(scaleanchor='x', range=[-rc - wall - 30 * o, rc + wall + 20 * o])
     st.plotly_chart(fig, width='stretch')
 
     vc = res['inp']['R'] * nz['Tc'] / res['inp']['Pc']
@@ -218,7 +263,7 @@ with tabs[2]:
         'T [K]': [nz['Tc'], nz['Tt'], nz['Te']],
         'V [m/s]': [0.0, nz['Vt'], nz['Ve']],
         'v [m³/kg]': [vc, nz['vt'], nz['ve']],
-        'Diameter [mm]': [D, nz['Dt'] * 1e3, nz['De'] * 1e3]}).style.format(precision=4),
+        f'Diameter [{U}]': [ln(D), ln(nz['Dt'] * 1e3), ln(nz['De'] * 1e3)]}).style.format(precision=4),
         hide_index=True, width='stretch')
 
 # ---------------- full results ----------------
@@ -227,14 +272,14 @@ with tabs[3]:
         ('Mass flow', 'Peak mass flow rate', f"{sim['mdotPeak']:.4f}", 'kg/s'),
         ('Mass flow', 'Average mass flow rate (ignition to burnout)', f"{sim['mdotAvg']:.4f}", 'kg/s'),
         ('Mass flow', 'Propellant mass', f"{sim['mprop']:.3f}", 'kg'),
-        ('Nozzle', 'Throat diameter', f"{nz['Dt'] * 1e3:.2f}", 'mm'),
-        ('Nozzle', 'Exit diameter', f"{nz['De'] * 1e3:.2f}", 'mm'),
+        ('Nozzle', 'Throat diameter', f"{ln(nz['Dt'] * 1e3):.{DEC[U]}f}", U),
+        ('Nozzle', 'Exit diameter', f"{ln(nz['De'] * 1e3):.{DEC[U]}f}", U),
         ('Nozzle', 'Expansion ratio Ae/At', f"{nz['eps']:.3f}", ''),
         ('Nozzle', 'Throat P, T, V', f"{nz['Pt'] / 1e6:.3f} MPa, {nz['Tt']:.0f} K, {nz['Vt']:.0f} m/s", ''),
         ('Nozzle', 'Exit P, T, V', f"{Pa / 1e3:.3f} MPa, {nz['Te']:.0f} K, {nz['Ve']:.0f} m/s", ''),
         ('Nozzle', 'Exit Mach number', f"{nz['Me']:.3f}", ''),
-        ('Nozzle', f'Convergent length ({conv:g}° half-angle)', f"{nz['Lconv'] * 1e3:.2f}", 'mm'),
-        ('Nozzle', f'Divergent length ({div:g}° half-angle)', f"{nz['Ldiv'] * 1e3:.2f}", 'mm'),
+        ('Nozzle', f'Convergent length ({conv:g}° half-angle)', f"{ln(nz['Lconv'] * 1e3):.{DEC[U]}f}", U),
+        ('Nozzle', f'Divergent length ({div:g}° half-angle)', f"{ln(nz['Ldiv'] * 1e3):.{DEC[U]}f}", U),
         ('Chamber', 'Required chamber temperature', f"{nz['Tc']:.0f}", 'K'),
         ('Chamber', f'Peak chamber pressure (input {Pc:g} MPa)', f"{sim['Pmax'] / 1e6:.3f}", 'MPa'),
         ('Chamber', 'Port area / throat area', f"{bb['Aport0'] / nz['At']:.2f}", ''),
@@ -250,7 +295,7 @@ with tabs[3]:
     st.dataframe(df, hide_index=True, width='stretch', height=36 * len(rows) + 40)
 
     ts = pd.DataFrame({'t_s': sim['t'], 'thrust_N': sim['F'], 'Pc_MPa': sim['Pc'] / 1e6,
-                       'mdot_gen_kg_s': sim['mgen'], 'mdot_nozzle_kg_s': sim['mnoz'], 'web_mm': sim['w'] * 1e3})
+                       'mdot_gen_kg_s': sim['mgen'], 'mdot_nozzle_kg_s': sim['mnoz'], f'web_{U}': ln(sim['w'] * 1e3)})
     c1, c2 = st.columns(2)
     c1.download_button('Download results (CSV)', df.to_csv(index=False), 'srm_results.csv', 'text/csv')
     c2.download_button('Download time series (CSV)', ts.to_csv(index=False), 'srm_time_series.csv', 'text/csv')
