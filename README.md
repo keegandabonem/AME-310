@@ -1,15 +1,19 @@
-# SRM simulator (Streamlit)
+# Solid Motor Lab (Streamlit)
 
-Python port of `SRM_MASTER.m` (AME 310): grain burnback, SSSF nozzle sizing, transient chamber mass balance.
+AME 310 solid rocket motor game and simulator, built on a Python port of `SRM_MASTER.m`.
 
-- `srm_model.py` – the model (same equations and checks as the MATLAB script)
+Sections: **Learn** (concepts, clickable motor diagram, knowledge check), **Build** (live simulator with
+playback controls, explanations of every change, prediction mode, results summary), **Test** (compare
+two designs side by side after predicting), **Challenges** (9 missions from beginner to advanced, points,
+stars, achievements, leaderboard).
+
+Files
 - `app.py` – Streamlit interface
+- `srm_model.py` – motor model (burnback, SSSF nozzle, transient chamber) + propellant presets + design checks
+- `game.py` – missions, scoring, achievements, leaderboard, explanations
+- `hero.py` – interactive motor animation
+- `learn_content.py` – glossary, quiz and graph explanations
+- `.streamlit/config.toml` – white theme
 
-## Run locally
-    pip install -r requirements.txt
-    streamlit run app.py
-
-## Put it online (free, like h2-fast-fill-lab)
-1. Push these three files plus README to a GitHub repo.
-2. Go to share.streamlit.io, sign in with GitHub, click "Create app".
-3. Pick the repo, branch, and `app.py` as the main file, then choose a URL (e.g. `srm-sim`).
+Run locally: `pip install -r requirements.txt` then `streamlit run app.py`.
+The leaderboard is stored in `leaderboard.json` next to the app and resets when the app restarts.

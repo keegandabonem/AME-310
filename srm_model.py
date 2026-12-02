@@ -278,19 +278,56 @@ def chamber_sim(inp, bb, nz):
 
 # ---------------- run + checks ----------------
 
-def check_limits(res):
-    nz, sim, bb = res['nz'], res['sim'], res['bb']
-    w = []
+# Propellant presets (approximate values for learning, not design data)
+PROPELLANTS = {
+    'Class example (sugar-type)': dict(Isp=150.0, r=7.0, rho=1750.0, cost=8.0),
+    'KNSB (sorbitol sugar)':      dict(Isp=130.0, r=7.5, rho=1800.0, cost=8.0),
+    'KNDX (dextrose sugar)':      dict(Isp=125.0, r=10.0, rho=1850.0, cost=10.0),
+    'APCP (composite, standard)': dict(Isp=200.0, r=8.0, rho=1750.0, cost=60.0),
+    'APCP (composite, fast)':     dict(Isp=195.0, r=14.0, rho=1720.0, cost=70.0),
+}
+
+
+def check_limits(res, L=lambda mm: f'{mm:.1f} mm'):
+    """Engineering-constraint checks. Returns dicts: level ('error' or 'warn'), title, msg.
+    L formats a length given in mm (so the app can show its own units)."""
+    nz, sim, bb, u = res['nz'], res['sim'], res['bb'], res['u']
+    out = []
+    add = lambda lvl, t, m: out.append(dict(level=lvl, title=t, msg=m))
     pa = bb['Aport0'] / nz['At']
-    if pa < 2:
-        w.append(f'Port area is only {pa:.2f} times the throat area. Below about 2 you risk erosive burning.')
+    Pc = sim['Pmax'] / 1e6
+    De, Dt, D = nz['De'] * 1e3, nz['Dt'] * 1e3, u['D']
+    if pa < 1.2:
+        add('error', 'Port smaller than throat',
+            f'Port area is only {pa:.2f}x the throat area. The port itself would choke the flow, so the nozzle sizing is not valid.')
+    elif pa < 2:
+        add('warn', 'Erosive burning risk',
+            f'Port area is only {pa:.2f}x the throat area. Below about 2 the fast gas in the port scours the propellant and pressure spikes.')
+    if Pc > 10:
+        add('error', 'Chamber pressure too high', f'{Pc:.1f} MPa is beyond what a student motor casing can safely hold (aim for under 7 MPa).')
+    elif Pc > 7:
+        add('warn', 'High chamber pressure', f'{Pc:.1f} MPa needs a heavy casing and a hydrostatic test. Most student motors stay under 7 MPa.')
+    if De > D:
+        add('warn', 'Nozzle wider than motor', f'Exit diameter {L(De)} is larger than the motor ({L(D)}). It will not fit an airframe this size.')
+    if Dt < 3:
+        add('warn', 'Tiny throat', f'Throat diameter {L(Dt)} is very hard to machine and easily blocked by slag.')
+    if u['L'] / D > 10:
+        add('warn', 'Very long, thin grain', f'Length is {u["L"] / D:.1f}x the diameter. Long grains raise erosive burning and handling risk.')
+    web_frac = 2 * bb['wmax'] * 1e3 / D
+    if web_frac < 0.2:
+        add('warn', 'Thin web', f'Web is only {100 * web_frac:.0f}% of the radius. The burn will be short and most of the casing is empty.')
+    vl = bb['Aprop0'] / (np.pi * (D / 2e3) ** 2)
+    if vl < 0.5:
+        add('warn', 'Low volumetric loading', f'Propellant fills only {100 * vl:.0f}% of the casing cross-section. A smaller port would carry more propellant.')
+    if sim['tb'] < 0.3:
+        add('warn', 'Very short burn', f'Burn time is {sim["tb"]:.2f} s. This is closer to an explosion than a motor burn.')
     if nz['Tc'] > 3800:
-        w.append(f"Required chamber temp {nz['Tc']:.0f} K is too high for a solid propellant. Check Isp, k and M.")
+        add('warn', 'Chamber temperature too high', f"Required {nz['Tc']:.0f} K is too hot for a solid propellant. Check Isp, k and M.")
     elif nz['Tc'] < 1000:
-        w.append(f"Required chamber temp {nz['Tc']:.0f} K is unusually low. Check the inputs.")
+        add('warn', 'Chamber temperature too low', f"Required {nz['Tc']:.0f} K is unusually low. Check Isp, k and M.")
     if sim['massResidual'] > 1e-3:
-        w.append(f"Mass balance is off by {100 * sim['massResidual']:.3f}% (solver tolerance issue).")
-    return w
+        add('warn', 'Solver accuracy', f"Mass balance is off by {100 * sim['massResidual']:.3f}%.")
+    return out
 
 
 def motor_class(I):
